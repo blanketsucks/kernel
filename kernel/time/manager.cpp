@@ -13,6 +13,27 @@
 
 namespace kernel {
 
+static String format_hertz(u64 hz) {
+    if (hz < 1'000) {
+        return std::format("{} Hz", hz);
+    } else if (hz < 1'000'000) {
+        u64 khz  = hz / 1'000;
+        u64 rest = hz % 1'000;
+
+        return std::format("{}.{} KHz", khz, rest);
+    } else if (hz < 1'000'000'000) {
+        u64 mhz  = hz / 1'000'000;
+        u64 rest = (hz % 1'000'000) / 1'000;
+
+        return std::format("{}.{} MHz", mhz, rest);
+    } else {
+        u64 ghz = hz / 1'000'000'000;
+        u64 rest = (hz % 1'000'000'000) / 1'000'000;
+
+        return std::format("{}.{} GHz", ghz, rest);
+    }
+}
+
 static TimeManager* s_instance = nullptr;
 
 void TimeManager::initialize() {
@@ -38,8 +59,8 @@ void TimeManager::init() {
     this->pick_best_event_timer();
 
     dbgln("Time Manager:");
-    dbgln(" - Event timer: {}", m_event_timer->name());
-    dbgln(" - Clock source: {}", m_clock_source->name());
+    dbgln(" - Event timer: {} @ {}", m_event_timer->name(), format_hertz(m_event_timer->frequency()));
+    dbgln(" - Clock source: {} @ {}", m_clock_source->name(), format_hertz(m_clock_source->frequency()));
     dbgln();
 
     m_event_timer->set_callback([this]() {

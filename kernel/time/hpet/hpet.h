@@ -29,6 +29,8 @@ public:
     RefPtr<HPETTimer> timer(u8 id) { return m_timers[id]; }
     RefPtr<HPETClockSource> clock_source() const { return m_clock_source; }
 
+    void wait_ms(u32 ms);
+
     void enable();
     void disable();
 

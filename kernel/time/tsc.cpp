@@ -34,7 +34,7 @@ u64 TSCClockSource::calibrate() {
         }
     }
 
-    // Fallback to calibrating using the PIT
+    // Fallback to calibrating
     return calibrate_timer(
         []() {
             return arch::rdtsc();

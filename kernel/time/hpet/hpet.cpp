@@ -95,4 +95,18 @@ HPETClockSource::HPETClockSource(HPET* hpet) : m_hpet(hpet) {
     m_mask = m_hpet->is_64_bit_counter() ? (~0ull) : (~0u);
 }
 
+void HPET::wait_ms(u32 ms) {
+    if (!ms) {
+        return;
+    }
+
+    u64 ticks = (ms * 1'000'000'000'000ull + m_counter_clock_period / 2) / m_counter_clock_period;
+    u64 mask  = m_is_64_bit_counter ? ~0ull : ~0u;
+
+    u64 start = this->counter();
+    while (((this->counter() - start) & mask) < ticks) {
+        asm volatile("pause");
+    }
+}
+
 }
