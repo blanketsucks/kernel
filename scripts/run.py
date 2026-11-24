@@ -46,6 +46,7 @@ class QemuArgs(NamedTuple):
     use_loader: bool
     virtio_gpu: bool
     kvm: bool
+    no_hpet: bool
 
     ovmf: str
 
@@ -120,6 +121,9 @@ class QemuArgs(NamedTuple):
         if not self.uefi:
             args.extend(['-append', ' '.join(self.cmdline)])
 
+        if self.no_hpet:
+            args.extend(['-machine', 'hpet=off'])
+
         args.extend(['-smp', str(self.cpus)])
         return args
 
@@ -142,6 +146,7 @@ def main():
     parser.add_argument('--kvm', action='store_true', help='Enable KVM.')
     parser.add_argument('--cpus', type=int, default=1, help='Number of CPUs.')
     parser.add_argument('--cmdline', type=str, default=None, help='Command line to pass the kernel')
+    parser.add_argument('--no-hpet', action='store_true', help='Disable emulation of the HPET.')
 
     action = parser.add_argument('--ovmf', type=str, default=None, help='Path to OVMF firmware')
 
@@ -166,6 +171,7 @@ def main():
         kvm=args.kvm,
         serial=True,
         usb=args.usb,
+        no_hpet=args.no_hpet,
         usb_controller=args.usb_controller,
         use_loader=not args.disable_loader,
         virtio_gpu=args.enable_virtio_gpu,
