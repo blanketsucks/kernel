@@ -1,11 +1,12 @@
-#include <kernel/time/hpet/timer.h>
 #include <kernel/time/manager.h>
+#include <kernel/time/hpet/timer.h>
 #include <kernel/time/hpet/hpet.h>
 #include <kernel/time/rtc.h>
 #include <kernel/time/pit.h>
 #include <kernel/time/tsc.h>
-#include <kernel/process/scheduler.h>
+#include <kernel/time/acpi.h>
 #include <kernel/acpi/acpi.h>
+#include <kernel/process/scheduler.h>
 #include <kernel/arch/interrupts/apic.h>
 #include <kernel/process/wait_queue.h>
 
@@ -58,6 +59,16 @@ void TimeManager::init() {
     this->pick_best_clock_source();
     this->pick_best_event_timer();
 
+    dbgln("Available clock sources:");
+    for (auto& clock_source : m_clock_sources) {
+        dbgln(" - {}", clock_source->name());
+    }
+
+    dbgln("Available event timers:");
+    for (auto& event_timer : m_event_timers) {
+        dbgln(" - {}", event_timer->name());
+    }
+
     dbgln("Time Manager:");
     dbgln(" - Event timer: {} @ {}", m_event_timer->name(), format_hertz(m_event_timer->frequency()));
     dbgln(" - Clock source: {} @ {}", m_clock_source->name(), format_hertz(m_clock_source->frequency()));
@@ -71,6 +82,11 @@ void TimeManager::init() {
 }
 
 void TimeManager::discover() {
+    auto timer = ACPIPMClockSource::discover();
+    if (timer.has_value()) {
+        m_clock_sources.append(ACPIPMClockSource::create(timer.release_value()));
+    }
+
     // We only care about the TSC if its frequency is invariant through CPU states.
     if (Processor::current().has_feature(arch::Feature::INVARIANT_TSC)) {
         m_clock_sources.append(TSCClockSource::create());

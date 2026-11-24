@@ -140,7 +140,7 @@ struct GenericAddressStructure {
     u8 bit_offset;
     AccessSize access_size;
     u64 address;
-} PACKED;  
+} PACKED;
 
 struct FADT {
     static constexpr const char* SIGNATURE = "FACP";
@@ -190,7 +190,7 @@ struct FADT {
     GenericAddressStructure reset_reg;
     u8 reset_value;
     u8 reserved3[3];
-    
+
     u64 x_firmware_control;
     u64 x_dsdt;
 

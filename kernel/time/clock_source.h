@@ -7,6 +7,7 @@
 namespace kernel {
 
 enum class ClockSourceType {
+    ACPI = 0,
     HPET = 1,
     TSC  = 2
 };

@@ -2,6 +2,7 @@
 
 #include <kernel/time/pit.h>
 #include <kernel/time/hpet/hpet.h>
+#include <kernel/time/acpi.h>
 #include <kernel/arch/interrupts.h>
 
 #include <std/format.h>
@@ -54,6 +55,8 @@ u64 calibrate_timer(Begin&& begin, End&& end) {
     if (HPET::is_initialized()) {
         auto* hpet = HPET::instance();
         return run_samples([hpet](u32 ms) { hpet->wait_ms(ms); });
+    } else if (ACPIPMClockSource::is_available()) {
+        return run_samples([](u32 ms) { ACPIPMClockSource::wait_ms(ms); });
     }
 
     return run_samples([](u32 ms) { PIT::wait_ms(ms); });
