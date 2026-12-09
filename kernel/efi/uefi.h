@@ -116,10 +116,11 @@ struct EFIMemoryDescriptor {
     u64 physical_start;
     u64 virtual_start;
     u64 number_of_pages;
-    u64 attribute;  
+    u64 attribute;
 };
 
 typedef EFIStatus (EFIAPI *EFIExit)(EFIHandle image_handle, EFIStatus exit_status, u64 exit_data_size, char16_t* exit_data);
+typedef EFIStatus (EFIAPI *EFIExitBootServices)(EFIHandle image_handle, u64 map_key);
 
 typedef EFIStatus (EFIAPI *EFITextString)(
     EFISimpleTextOutputProtocol* self,
@@ -253,7 +254,7 @@ struct EFIBootServices {
     void* StartImage;
     EFIExit Exit;
     void* UnloadImage;
-    void* ExitBootServices;
+    EFIExitBootServices ExitBootServices;
 
     void* GetNextMonotonicCount;
     void* Stall;
@@ -330,4 +331,3 @@ struct EFILoadedImageProtocol {
     u32 image_data_type;
     void* unload;
 };
-

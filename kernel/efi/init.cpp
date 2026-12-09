@@ -24,6 +24,8 @@ struct EFIMemoryMap {
     EFIMemoryDescriptor descriptors[512]; // FIXME: Dynamically allocate the descriptors based on the count returned by GetMemoryMap
     size_t count;
     size_t descriptor_size;
+
+    u64 key;
 };
 
 struct MemoryMap {
@@ -36,6 +38,8 @@ static MemoryMap s_mmap;
 
 [[gnu::naked]] void _call_kernel_main(const kernel::BootInfo*, u64 hhdm, void* entry) {
     asm volatile(
+        "cli\n"
+        "cld\n"
         "add %rsi, %rsp\n"
         "call *%rdx\n"
     );
@@ -44,11 +48,13 @@ static MemoryMap s_mmap;
 static constexpr char16_t DEFAULT_KERNEL_PATH[] = u"\\kernel";
 
 static EFIStatus parse_memory_map() {
-    u64 map_key = 0;
     u64 count = sizeof(EFIMemoryMap::descriptors);
     u32 descriptor_version = 0;
 
-    EFIStatus status = ST->boot_services->GetMemoryMap(&count, s_efi_mmap.descriptors, &map_key, &s_efi_mmap.descriptor_size, &descriptor_version);
+    EFIStatus status = ST->boot_services->GetMemoryMap(
+        &count, s_efi_mmap.descriptors, &s_efi_mmap.key, &s_efi_mmap.descriptor_size, &descriptor_version
+    );
+
     if (EFI_ERROR(status)) {
         println(u"Failed get the memory map");
         return status;
@@ -103,7 +109,7 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
 
     EFIGUID loaded_image_guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
     EFILoadedImageProtocol* lip = nullptr;
-    
+
     EFIStatus status = sys_table->boot_services->OpenProtocol(
         image_handle,
         &loaded_image_guid,
@@ -137,7 +143,7 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
 
     EFIFileProtocol* root = nullptr;
     status = sfs->OpenVolume(sfs, &root);
-    
+
     if (EFI_ERROR(status)) {
         println(u"Failed to open root volume");
         return status;
@@ -161,7 +167,7 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
         println(u"Failed to get kernel file information");
         return status;
     }
-    
+
     EFIFileInfo* file_info = reinterpret_cast<EFIFileInfo*>(buffer);
 
     size_t unaligned_size = file_info->file_size;
@@ -293,7 +299,7 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
             if (descriptor->number_of_pages < (kernel_pages + offset / PAGE_SIZE)) {
                 continue;
             }
-        
+
             kernel_physical_base = PhysicalAddress { aligned };
             EFIStatus status = sys_table->boot_services->AllocatePages(
                 AllocateAddress,
@@ -328,10 +334,10 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
         println(u"Failed to find a suitable physical address for the kernel");
         sys_table->boot_services->FreePages(memory, 9);
         sys_table->boot_services->FreePages(address, pages);
-        
+
         return EFI_LOAD_ERROR;
     }
-    
+
     parse_memory_map();
     for (VirtualAddress address = kernel_virtual_base; address < kernel_virtual_end; address = address.offset(2 * MiB)) {
         PhysicalAddress pa = kernel_physical_base.offset(address - kernel_virtual_base);
@@ -356,7 +362,7 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
         std::memcpy(dst.to_ptr(), src.to_ptr(), size);
         std::memset(reinterpret_cast<void*>(dst + size), 0, ph.p_memsz - size);
     }
-    
+
     asm volatile("mov %0, %%cr3" :: "r"(pml4t));
 
     BootInfo boot_info;
@@ -370,7 +376,7 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
 
     std::memset(&s_mmap, 0, sizeof(::MemoryMap));
     for (size_t i = 0; i < s_efi_mmap.count; i++) {
-        
+
         auto* descriptor = get_memory_descriptor(i);
         if (!descriptor->number_of_pages || !descriptor->physical_start) {
             continue;
@@ -412,9 +418,13 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
         }
     }
 
+    if (EFI_ERROR(sys_table->boot_services->ExitBootServices(image_handle, s_efi_mmap.key))) {
+        println(u"Failed to exit boot services");
+    }
+
     _call_kernel_main(
         reinterpret_cast<BootInfo*>((u8*)&boot_info + hhdm),
-        hhdm, 
+        hhdm,
         reinterpret_cast<void*>(header->e_entry)
     );
 
