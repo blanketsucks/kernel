@@ -11,6 +11,12 @@ struct FPUState {
     u8 state[512];
 } ALIGNED(16);
 
+struct TimerFrequencies {
+    u64 tsc;
+    u64 apic;
+};
+
+
 enum {
     MSR_EFER           = 0xC0000080,
     MSR_STAR           = 0xC0000081,
@@ -58,6 +64,8 @@ void wrmsr(u32 msr, u64 value);
 u64  rdmsr(u32 msr);
 
 FlatPtr cpu_flags();
+
+TimerFrequencies query_timer_frequencies();
 
 static inline FlatPtr read_gs() {
     return rdmsr(MSR_GS_BASE);
@@ -123,11 +131,15 @@ static inline void fxrstor(FPUState& state) {
     asm volatile("fxrstor %0" :: "m"(state) : "memory");
 }
 
-static inline u64 rdtsc(void) {
+static inline u64 rdtsc() {
     u32 lo, hi;
     asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
 
     return (static_cast<u64>(hi) << 32) | lo;
+}
+
+static inline void pause() {
+    asm volatile("pause");
 }
 
 }
