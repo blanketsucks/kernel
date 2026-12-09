@@ -15,9 +15,9 @@ public:
         RateGenerator = 0x2,
         SquareWave    = 0x3,
 
-        Channel0 = 0x00,
-        Channel1 = 0x40,
-        Channel2 = 0x80,
+        Channel0Access = 0x00,
+        Channel1Access = 0x40,
+        Channel2Access = 0x80,
 
         LatchCount  = 0x00,
         LowByte     = 0x10,
@@ -25,18 +25,20 @@ public:
         LowHighByte = 0x30,
     };
 
-    static constexpr u32 CHANNEL0 = 0x40;
-    static constexpr u32 CHANNEL1 = 0x41;
-    static constexpr u32 CHANNEL2 = 0x42;
-    static constexpr u32 COMMAND  = 0x43;
+    enum Port : u16 {
+        Channel0 = 0x40,
+        Channel1 = 0x41,
+        Channel2 = 0x42,
+        Command  = 0x43,
+
+        Channel2Gate = 0x61
+    };
 
     static constexpr u32 INPUT_CLOCK = 1'193'182;
 
     static RefPtr<PIT> create() {
         return RefPtr(new PIT);
     }
-
-    static void wait_ms(u32 ms);
 
     StringView name() const override { return "PIT"; }
     EventTimerType type() const override { return EventTimerType::PIT; }

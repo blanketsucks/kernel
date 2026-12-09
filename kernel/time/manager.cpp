@@ -49,6 +49,10 @@ TimeManager* TimeManager::instance() {
     return s_instance;
 }
 
+CalibrationSource* TimeManager::calibration_source() {
+    return s_instance->m_calibration_source.ptr();
+}
+
 void TimeManager::init() {
     rtc::init();
     m_epoch_time = Duration::from_seconds(rtc::boot_time());
@@ -56,8 +60,8 @@ void TimeManager::init() {
     HPET::initialize();
     this->discover();
 
-    this->pick_best_clock_source();
-    this->pick_best_event_timer();
+    m_clock_source = this->pick_best_clock_source();
+    m_event_timer  = this->pick_best_event_timer();
 
     dbgln("Available clock sources:");
     for (auto& clock_source : m_clock_sources) {
@@ -82,9 +86,15 @@ void TimeManager::init() {
 }
 
 void TimeManager::discover() {
-    auto timer = ACPIPMClockSource::discover();
-    if (timer.has_value()) {
-        m_clock_sources.append(ACPIPMClockSource::create(timer.release_value()));
+    this->discover_basic_timers();
+
+    // Once we have discovered the clock sources whose frequencies are already known, we can initialize
+    // the ones that need calibration.
+    if (m_clock_sources.empty()) {
+        m_calibration_source = PITCalibrationSource::create();
+    } else {
+        auto* clock_source = this->pick_best_clock_source();
+        m_calibration_source = ClockCalibrationSource::create(clock_source);
     }
 
     // We only care about the TSC if its frequency is invariant through CPU states.
@@ -99,6 +109,15 @@ void TimeManager::discover() {
         m_event_timers.append(move(timer));
     }
 
+    ASSERT_MSG(!m_clock_sources.empty(), "No clock source found on this system.");
+}
+
+void TimeManager::discover_basic_timers() {
+    auto timer = ACPIPMClockSource::discover();
+    if (timer.has_value()) {
+        m_clock_sources.append(ACPIPMClockSource::create(timer.release_value()));
+    }
+
     if (HPET::is_initialized()) {
         auto* hpet = HPET::instance();
 
@@ -107,15 +126,12 @@ void TimeManager::discover() {
     }
 
     m_event_timers.append(PIT::create());
-
-    ASSERT_MSG(!m_clock_sources.empty(), "No clock source found on this system.");
 }
 
-void TimeManager::pick_best_clock_source() {
+ClockSource* TimeManager::pick_best_clock_source() {
     RefPtr<ClockSource> best = m_clock_sources[0];
     if (m_clock_sources.size() == 1) {
-        m_clock_source = best;
-        return;
+        return best.ptr();
     }
 
     for (auto& clock_source : m_clock_sources) {
@@ -124,10 +140,10 @@ void TimeManager::pick_best_clock_source() {
         }
     }
 
-    m_clock_source = best;
+    return best.ptr();
 }
 
-void TimeManager::pick_best_event_timer() {
+EventTimer* TimeManager::pick_best_event_timer() {
     RefPtr<EventTimer> best = m_event_timers[0];
     for (auto& event_timer : m_event_timers) {
         if (event_timer->type() > best->type()) {
@@ -135,7 +151,7 @@ void TimeManager::pick_best_event_timer() {
         }
     }
 
-    m_event_timer = best;
+    return best.ptr();
 }
 
 void TimeManager::add_waiter(WaitEntry& entry) {

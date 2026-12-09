@@ -1,3 +1,4 @@
+#include <kernel/arch/cpu.h>
 #include <kernel/time/tsc.h>
 #include <kernel/time/calibration.h>
 #include <kernel/arch/processor.h>
@@ -14,35 +15,15 @@ TSCClockSource::TSCClockSource() {
 }
 
 u64 TSCClockSource::calibrate() {
-    // Check if the CPU exposes core crystal clock information first
-    u32 max_basic_leaf = arch::cpuid(0x0).eax;
-    if (max_basic_leaf >= 0x15) {
-        auto [eax, ebx, ecx, edx] = arch::cpuid(0x15);
-        if (ecx != 0 && eax != 0 && ebx != 0) {
-            return (ecx * ebx) / eax;
-        }
+    auto [tsc, _] = arch::query_timer_frequencies();
+    if (tsc != 0) {
+        return tsc;
+    } else {
+        return calibrate_timer(
+            []() { return arch::rdtsc(); },
+            [](u64 start) { return arch::rdtsc() - start; }
+        );
     }
-
-    // Check if hypervisor information is available to us
-    if (Processor::current().has_feature(arch::Feature::HYPERVISOR)) {
-        u32 max_hypervisor_leaf = arch::cpuid(0x40000000).eax;
-        if (max_hypervisor_leaf >= 0x40000010) {
-            auto [eax, ebx, ecx, edx] = arch::cpuid(0x40000010);
-            if (eax != 0) {
-                return eax * 1'000; // TSC frequency (in eax) is reported in KHz
-            }
-        }
-    }
-
-    // Fallback to calibrating
-    return calibrate_timer(
-        []() {
-            return arch::rdtsc();
-        },
-        [](u64 start) {
-            return arch::rdtsc() - start;
-        }
-    );
 }
 
 }

@@ -6,6 +6,7 @@
 #include <kernel/posix/time.h>
 #include <kernel/time/clock_source.h>
 #include <kernel/time/event_timer.h>
+#include <kernel/time/calibration_source.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/sync/resource.h>
 
@@ -35,6 +36,8 @@ public:
 
     static time_t boot_time();
 
+    static CalibrationSource* calibration_source();
+
     Duration epoch_time();
     Duration monotonic_time();
 
@@ -52,20 +55,10 @@ private:
     void init();
 
     void discover();
+    void discover_basic_timers();
 
-    void pick_best_event_timer();
-    void pick_best_clock_source();
-
-    void set_clock_source(RefPtr<ClockSource> clock_source) {
-        m_clock_source = move(clock_source);
-    }
-
-    void set_event_timer(RefPtr<EventTimer> event_timer) {
-        m_event_timer = move(event_timer);
-        m_event_timer->set_callback([this]() {
-            this->timer_tick();
-        });
-    }
+    EventTimer* pick_best_event_timer();
+    ClockSource* pick_best_clock_source();
 
     void timer_tick();
     void update_time();
@@ -74,8 +67,10 @@ private:
 
     NSConv cycles_to_ns(u64 cycles, u64 frac);
 
-    RefPtr<ClockSource> m_clock_source = nullptr;
-    RefPtr<EventTimer>  m_event_timer  = nullptr;
+    ClockSource* m_clock_source = nullptr;
+    EventTimer*  m_event_timer  = nullptr;
+
+    OwnPtr<CalibrationSource> m_calibration_source = nullptr;
 
     Vector<RefPtr<ClockSource>> m_clock_sources;
     Vector<RefPtr<EventTimer>>  m_event_timers;
