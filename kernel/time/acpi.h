@@ -25,9 +25,6 @@ public:
 
     static Optional<PMTimerInfo> discover();
 
-    static bool is_available();
-    static void wait_ms(u32 ms);
-
     StringView name() const { return "ACPI PM"; };
     ClockSourceType type() const { return ClockSourceType::ACPI; };
 
