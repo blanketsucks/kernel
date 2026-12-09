@@ -32,6 +32,9 @@
 
 namespace kernel {
 
+using i128 = __int128;
+using u128 = unsigned __int128;
+
 constexpr size_t PAGE_SIZE = 0x1000;
 constexpr size_t SECTOR_SIZE = 0x200;
 
