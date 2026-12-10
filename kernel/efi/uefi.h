@@ -14,6 +14,7 @@
 #define EFI_LOAD_FILE_PROTOCOL_GUID { 0x56EC3091, 0x954C, 0x11d2, { 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
 #define EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID { 0x964e5b22, 0x6459, 0x11d2, { 0x8e, 0x39, 0x0, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
 #define EFI_LOADED_IMAGE_PROTOCOL_GUID { 0x5B1B31A1, 0x9562, 0x11d2, { 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
+#define EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID { 0x9042a9de, 0x23dc, 0x4a38, { 0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a } }
 
 #define EFI_FILE_INFO_ID { 0x9576e92, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x0, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
 
@@ -66,6 +67,20 @@ typedef enum {
     EfiMaxMemoryType
 } EFIMemoryType;
 
+typedef enum {
+    PixelRedGreenBlueReserved8BitPerColor,
+    PixelBlueGreenRedReserved8BitPerColor,
+    PixelBitMask,
+    PixelBltOnly,
+    PixelFormatMax
+} EFIGraphicsPixelFormat;
+
+typedef enum {
+    AllHandles = 0,
+    ByRegisterNotify = 1,
+    ByProtocol = 2,
+} EFILocateSearchType;
+
 using EFIHandle = void*;
 using EFIStatus = uintptr_t;
 
@@ -90,6 +105,13 @@ struct EFITime {
     u8 pad2;
 };
 
+struct EFIPixelBitmask {
+    u32 red;
+    u32 green;
+    u32 blue;
+    u32 reserved;
+};
+
 struct EFIFileInfo {
     u64 size;
     u64 file_size;
@@ -106,10 +128,29 @@ struct EFIConfigurationTable {
     void* vendor_table;
 };
 
+struct EFIGraphicsOutputModeInformation {
+    u32 version;
+    u32 horizontal_resolution;
+    u32 vertical_resolution;
+    EFIGraphicsPixelFormat pixel_format;
+    EFIPixelBitmask pixel_information;
+    u32 pixels_per_scanline;
+};
+
+struct EFIGraphicaOutputProtocolMode {
+    u32 max_mode;
+    u32 mode;
+    EFIGraphicsOutputModeInformation* info;
+    u64 size_of_info;
+    u64 framebuffer_base;
+    u64 framebuffer_size;
+};
+
 struct EFISimpleTextOutputProtocol;
 struct EFISimpleFileSystemProtocol;
 struct EFIFileProtocol;
 struct EFILoadedImageProtocol;
+struct EFIGraphicsOutputProtocol;
 
 struct EFIMemoryDescriptor {
     u32 type;
@@ -204,6 +245,23 @@ typedef EFIStatus (EFIAPI *EFIFileGetInfo)(
     void* buffer
 );
 
+typedef EFIStatus (EFIAPI *EFIGraphicsOutputProtocolQueryMode)(
+    EFIGraphicsOutputProtocol* self,
+    u32 mode_number,
+    u64* size_of_info,
+    EFIGraphicsOutputModeInformation** info
+);
+
+typedef EFIStatus (EFIAPI *EFILocateHandleBuffer)(
+    EFILocateSearchType search_type,
+    EFIGUID* protocol,
+    void* search_key,
+    u64* num_handles,
+    EFIHandle** buffer
+);
+
+typedef EFIStatus (EFIAPI *EFIFreePool)(void* buffer);
+
 struct EFITableHeader {
     u64 signature;
     u32 revision;
@@ -231,7 +289,7 @@ struct EFIBootServices {
     EFIFreePages FreePages;
     EFIGetMemoryMap GetMemoryMap;
     void* AllocatePool;
-    void* FreePool;
+    EFIFreePool FreePool;
 
     void* CreateEvent;
     void* SetTimer;
@@ -268,7 +326,7 @@ struct EFIBootServices {
     void* OpenProtocolInformation;
 
     EFIProtocolsPerHandle ProtocolsPerHandle;
-    void* LocateHandleBuffer;
+    EFILocateHandleBuffer LocateHandleBuffer;
     EFILocateProtocol LocateProtocol;
     void* InstallMultipleProtocolInterfaces;
     void* UninstallMultipleProtocolInterfaces;
@@ -330,4 +388,11 @@ struct EFILoadedImageProtocol {
     u32 image_code_type;
     u32 image_data_type;
     void* unload;
+};
+
+struct EFIGraphicsOutputProtocol {
+    EFIGraphicsOutputProtocolQueryMode QueryMode;
+    void* SetMode;
+    void* Blt;
+    EFIGraphicaOutputProtocolMode* mode;
 };

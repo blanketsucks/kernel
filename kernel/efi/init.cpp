@@ -102,6 +102,52 @@ static inline kernel::MemoryType efi_to_kernel_memory_type(u32 efi) {
     }
 }
 
+static EFIStatus get_uefi_framebuffer(EFIHandle image_handle, kernel::FramebufferInfo* fb) {
+    EFIGUID graphics_output_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+
+    size_t handle_count = 0;
+    EFIHandle* handles = nullptr;
+
+    EFIStatus status = ST->boot_services->LocateHandleBuffer(
+        ByProtocol,
+        &graphics_output_guid,
+        nullptr,
+        &handle_count,
+        &handles
+    );
+
+    if (EFI_ERROR(status) || handle_count == 0) {
+        return EFIERR(0);
+    }
+
+    EFIGraphicsOutputProtocol* gop = nullptr;
+    status = ST->boot_services->OpenProtocol(
+        handles[0],
+        &graphics_output_guid,
+        reinterpret_cast<void**>(&gop),
+        image_handle,
+        nullptr,
+        EFI_OPEN_PROTOCOL_GET_PROTOCOL
+    );
+
+    ST->boot_services->FreePool(handles);
+    if (EFI_ERROR(status)) {
+        return status;
+    }
+
+    if (gop->mode->info->pixel_format != PixelBlueGreenRedReserved8BitPerColor) {
+        return EFIERR(0);
+    }
+
+    fb->address = gop->mode->framebuffer_base;
+    fb->pitch = gop->mode->info->pixels_per_scanline;
+    fb->width = gop->mode->info->horizontal_resolution;
+    fb->height = gop->mode->info->vertical_resolution;
+    fb->bpp = 32;
+
+    return EFI_SUCCESS;
+}
+
 extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
     using namespace kernel;
 
@@ -417,6 +463,8 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
             break;
         }
     }
+
+    get_uefi_framebuffer(image_handle, &boot_info.framebuffer);
 
     if (EFI_ERROR(sys_table->boot_services->ExitBootServices(image_handle, s_efi_mmap.key))) {
         println(u"Failed to exit boot services");

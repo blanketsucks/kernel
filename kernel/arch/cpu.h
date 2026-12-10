@@ -16,7 +16,6 @@ struct TimerFrequencies {
     u64 apic;
 };
 
-
 enum {
     MSR_EFER           = 0xC0000080,
     MSR_STAR           = 0xC0000081,
