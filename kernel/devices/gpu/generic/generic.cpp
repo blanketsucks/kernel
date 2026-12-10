@@ -1,4 +1,5 @@
 #include <kernel/devices/gpu/generic/generic.h>
+#include <kernel/memory/manager.h>
 #include <kernel/boot/boot_info.h>
 #include <kernel/process/process.h>
 #include <kernel/process/scheduler.h>
@@ -39,6 +40,11 @@ RefPtr<GenericGPUDevice> GenericGPUDevice::create_from_boot() {
 RefPtr<GenericGPUDevice> GenericGPUDevice::create(
     PhysicalAddress framebuffer, i32 width, i32 height, i32 pitch, i32 bpp
 ) {
+    dbgln("Generic GPU Device:");
+    dbgln(" - Physical address: {:#p}", framebuffer);
+    dbgln(" - Resolution: {}x{} @ {} bpp", width, height, bpp, pitch);
+    dbgln();
+
     return Device::create<GenericGPUDevice>(framebuffer, width, height, pitch, bpp);
 }
 
