@@ -4,8 +4,14 @@
 #include <std/utility.h>
 #include <std/elf.h>
 #include <std/cstring.h>
+#include <std/array.h>
 
 #define GET_PAGE(x, index) reinterpret_cast<u64*>(x + (index * PAGE_SIZE))
+
+#define GUID_LOW(guid) *reinterpret_cast<const u64*>(&guid)
+#define GUID_HIGH(guid) *reinterpret_cast<const u64*>((u8*)&guid + sizeof(u64))
+
+namespace kernel {
 
 static EFISystemTable* ST = nullptr;
 
@@ -28,13 +34,23 @@ struct EFIMemoryMap {
     u64 key;
 };
 
-struct MemoryMap {
+struct StaticMemoryMap {
     kernel::MemoryMapEntry entries[512];
     size_t count;
 };
 
+struct KernelImage {
+    uintptr_t address = 0;
+    size_t pages = 0;
+};
+
 static EFIMemoryMap s_efi_mmap;
-static MemoryMap s_mmap;
+static StaticMemoryMap s_mmap;
+
+static char s_cmdline[4069];
+
+static constexpr char16_t DEFAULT_KERNEL_PATH[] = u"\\kernel";
+static constexpr char16_t CMDLINE_PATH[] = u"\\cmdline";
 
 [[gnu::naked]] void _call_kernel_main(const kernel::BootInfo*, u64 hhdm, void* entry) {
     asm volatile(
@@ -44,8 +60,6 @@ static MemoryMap s_mmap;
         "call *%rdx\n"
     );
 }
-
-static constexpr char16_t DEFAULT_KERNEL_PATH[] = u"\\kernel";
 
 static EFIStatus parse_memory_map() {
     u64 count = sizeof(EFIMemoryMap::descriptors);
@@ -71,9 +85,6 @@ static inline EFIMemoryDescriptor* get_memory_descriptor(size_t index) {
 
     return reinterpret_cast<EFIMemoryDescriptor*>((u8*)s_efi_mmap.descriptors + index * s_efi_mmap.descriptor_size);
 }
-
-#define GUID_LOW(guid) *reinterpret_cast<const u64*>(&guid)
-#define GUID_HIGH(guid) *reinterpret_cast<const u64*>((u8*)&guid + sizeof(u64))
 
 static bool is_guid_equal(const EFIGUID& a, const EFIGUID& b) {
     return GUID_LOW(a) == GUID_LOW(b) && GUID_HIGH(a) == GUID_HIGH(b);
@@ -102,7 +113,45 @@ static inline kernel::MemoryType efi_to_kernel_memory_type(u32 efi) {
     }
 }
 
-static EFIStatus get_uefi_framebuffer(EFIHandle image_handle, kernel::FramebufferInfo* fb) {
+static void create_kernel_mmap_table(BootInfo& boot_info) {
+    parse_memory_map();
+
+    std::memset(&s_mmap, 0, sizeof(StaticMemoryMap));
+    for (size_t i = 0; i < s_efi_mmap.count; i++) {
+
+        auto* descriptor = get_memory_descriptor(i);
+        if (!descriptor->number_of_pages || !descriptor->physical_start) {
+            continue;
+        }
+
+        PhysicalAddress base { descriptor->physical_start };
+        size_t length = descriptor->number_of_pages * PAGE_SIZE;
+
+        kernel::MemoryType type = efi_to_kernel_memory_type(descriptor->type);
+        while (true) {
+            auto* descriptor = get_memory_descriptor(i + 1);
+            if (!descriptor) {
+                break;
+            }
+
+            if (efi_to_kernel_memory_type(descriptor->type) == type) {
+                length += descriptor->number_of_pages * PAGE_SIZE;
+                i++;
+
+                continue;
+            }
+
+            break;
+        }
+
+        s_mmap.entries[s_mmap.count++] = { base, length, type };
+    }
+
+    boot_info.mmap.entries = s_mmap.entries;
+    boot_info.mmap.count = s_mmap.count;
+}
+
+static EFIStatus get_uefi_framebuffer(EFIHandle image_handle, BootInfo& boot_info) {
     EFIGUID graphics_output_guid = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
 
     size_t handle_count = 0;
@@ -139,18 +188,224 @@ static EFIStatus get_uefi_framebuffer(EFIHandle image_handle, kernel::Framebuffe
         return EFIERR(0);
     }
 
-    fb->address = gop->mode->framebuffer_base;
-    fb->pitch = gop->mode->info->pixels_per_scanline;
-    fb->width = gop->mode->info->horizontal_resolution;
-    fb->height = gop->mode->info->vertical_resolution;
-    fb->bpp = 32;
+    boot_info.framebuffer.address = gop->mode->framebuffer_base;
+    boot_info.framebuffer.pitch = gop->mode->info->pixels_per_scanline;
+    boot_info.framebuffer.width = gop->mode->info->horizontal_resolution;
+    boot_info.framebuffer.height = gop->mode->info->vertical_resolution;
+    boot_info.framebuffer.bpp = 32;
 
     return EFI_SUCCESS;
 }
 
-extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
-    using namespace kernel;
+static EFIStatus read_cmdline_file(EFIFileProtocol* root) {
+    EFIFileProtocol* file = nullptr;
+    EFIStatus status = root->Open(root, &file, CMDLINE_PATH, EFI_FILE_MODE_READ, 0);
 
+    if (EFI_ERROR(status)) {
+        return status;
+    }
+
+    size_t size = sizeof(s_cmdline);
+    status = file->Read(file, &size, reinterpret_cast<void*>(s_cmdline));
+
+    if (EFI_ERROR(status)) {
+        return status;
+    }
+
+    file->Close(file);
+    return EFI_SUCCESS;
+}
+
+static KernelImage read_kernel_image(EFIFileProtocol* root) {
+    EFIFileProtocol* file = nullptr;
+    EFIStatus status = root->Open(root, &file, DEFAULT_KERNEL_PATH, EFI_FILE_MODE_READ, 0);
+
+    if (EFI_ERROR(status)) {
+        println(u"Failed to open kernel file");
+        return {};
+    }
+
+    u8 buffer[sizeof(EFIFileInfo) + sizeof(DEFAULT_KERNEL_PATH)];
+    EFIGUID information_type = EFI_FILE_INFO_ID;
+
+    u64 buffer_size = sizeof(buffer);
+    status = file->GetInfo(file, &information_type, &buffer_size, &buffer);
+
+    if (EFI_ERROR(status)) {
+        println(u"Failed to get kernel file information");
+        return {};
+    }
+
+    EFIFileInfo* file_info = reinterpret_cast<EFIFileInfo*>(buffer);
+
+    size_t unaligned_size = file_info->file_size;
+    size_t size = std::align_up(unaligned_size, PAGE_SIZE);
+
+    size_t pages = size / PAGE_SIZE;
+
+    uintptr_t address = 0;
+    status = ST->boot_services->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &address);
+
+    if (EFI_ERROR(status)) {
+        println(u"Failed to allocate memory for kernel file");
+        return {};
+    }
+
+    status = file->Read(file, &unaligned_size, reinterpret_cast<void*>(address));
+    if (EFI_ERROR(status)) {
+        println(u"Failed to read kernel file");
+        ST->boot_services->FreePages(address, pages);
+
+        return {};
+    }
+
+    return { address, pages };
+}
+
+static u64* get_page_table(u8* tables, size_t n) {
+    return reinterpret_cast<u64*>(tables + (n * PAGE_SIZE));
+}
+
+static void prepare_kernel_page_tables(
+    u8* tables,
+    VirtualAddress hhdm,
+    VirtualAddress kernel_virtual_base
+) {
+    // TODO: I don't like these hardcoded indices.
+    u64* pml4t = get_page_table(tables, 0);
+
+    u64* pdpt = get_page_table(tables, 1);
+    u64* pd[4] = {
+        get_page_table(tables, 2), get_page_table(tables, 3),
+        get_page_table(tables, 3), get_page_table(tables, 5)
+    };
+
+    u64* kernel_pdpt = get_page_table(tables, 6);
+    u64* kernel_pd[2] = { get_page_table(tables, 7), get_page_table(tables, 8) };
+
+    pml4t[0] = reinterpret_cast<u64>(pdpt) | 0x3;
+    for (size_t i = 0; i < 4; i++) {
+        pdpt[i] = reinterpret_cast<u64>(pd[i]) | 0x3;
+    }
+
+    for (size_t i = 0; i < 4; i++) {
+        for (size_t j = 0; j < 512; j++) {
+            pd[i][j] = (i * GiB + j * (2 * MiB)) | 0x83;
+        }
+    }
+
+    u32 pml4e = (hhdm >> 39) & 0x1ff;
+    pml4t[pml4e] = reinterpret_cast<u64>(pdpt) | 0x3;
+
+    pml4e = ((kernel_virtual_base >> 39) & 0x1ff);
+    pml4t[pml4e] = reinterpret_cast<u64>(kernel_pdpt) | 0x3;
+
+    for (size_t i = 0; i < 2; i++) {
+        u32 pdpte = ((kernel_virtual_base + i * GiB) >> 30) & 0x1ff;
+        kernel_pdpt[pdpte] = reinterpret_cast<u64>(kernel_pd[i]) | 0x3;
+    }
+}
+
+static void map_kernel_image(
+    u8* kernel_image,
+    std::Array<Elf64_Phdr, 16> kernel_program_headers,
+    PhysicalAddress kernel_physical_base,
+    VirtualAddress kernel_virtual_base,
+    VirtualAddress kernel_virtual_end,
+    u64** kernel_pd
+) {
+    for (VirtualAddress address = kernel_virtual_base; address < kernel_virtual_end; address = address.offset(2 * MiB)) {
+        PhysicalAddress pa = kernel_physical_base.offset(address - kernel_virtual_base);
+
+        u32 pdpt = (address >> 30) & 0x1ff;
+        u32 pdt = (address >> 21) & 0x1ff;
+
+        kernel_pd[pdpt - 0x1fe][pdt] = pa.value() | 0x83;
+    }
+
+    PhysicalAddress kernel_image_address { kernel_image };
+    for (auto& ph : kernel_program_headers) {
+        if (ph.p_type != PT_LOAD) {
+            continue;
+        }
+
+        PhysicalAddress dst = kernel_physical_base.offset(ph.p_vaddr - kernel_virtual_base);
+        PhysicalAddress src = kernel_image_address.offset(ph.p_offset);
+
+        size_t size = ph.p_filesz;
+
+        std::memcpy(dst.to_ptr(), src.to_ptr(), size);
+        std::memset(reinterpret_cast<void*>(dst + size), 0, ph.p_memsz - size);
+    }
+}
+
+static PhysicalAddress find_kernel_physical_base(size_t kernel_pages) {
+    PhysicalAddress kernel_physical_base;
+
+    // We can't use AllocatePages directly to allocate memory directly since
+    // that only gives us 4Kb aligned pages while we need 2Mb aligned pages.
+    for (size_t i = 0; i < s_efi_mmap.count; i++) {
+        auto* descriptor = get_memory_descriptor(i);
+        if (descriptor->type != EfiConventionalMemory && descriptor->type != EfiLoaderData) {
+            continue;
+        }
+
+        if (descriptor->number_of_pages < kernel_pages) {
+            continue;
+        }
+
+        if (descriptor->physical_start % (2 * MiB)) {
+            size_t aligned = std::align_up(descriptor->physical_start, 2 * MiB);
+            size_t offset = aligned - descriptor->physical_start;
+
+            if (descriptor->number_of_pages < (kernel_pages + offset / PAGE_SIZE)) {
+                continue;
+            }
+
+            kernel_physical_base = PhysicalAddress { aligned };
+            EFIStatus status = ST->boot_services->AllocatePages(
+                AllocateAddress,
+                EfiLoaderData,
+                kernel_pages,
+                reinterpret_cast<FlatPtr*>(&kernel_physical_base)
+            );
+
+            if (EFI_ERROR(status)) {
+                continue;
+            }
+
+            break;
+        }
+
+        kernel_physical_base = PhysicalAddress { descriptor->physical_start };
+        EFIStatus status = ST->boot_services->AllocatePages(
+            AllocateAddress,
+            EfiLoaderData,
+            kernel_pages,
+            reinterpret_cast<FlatPtr*>(&kernel_physical_base)
+        );
+
+        if (EFI_ERROR(status)) {
+            continue;
+        }
+
+        break;
+    }
+
+    return kernel_physical_base;
+}
+
+static void find_relevant_configuration_tables(BootInfo& boot_info) {
+    for (size_t i = 0; i < ST->number_of_table_entries; i++) {
+        auto& config = ST->configuration_table[i];
+        if (is_guid_equal(config.vendor_guid, EFI_ACPI_TABLE_GUID)) {
+            boot_info.rsdp = config.vendor_table;
+            break;
+        }
+    }
+}
+
+extern "C" EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
     ST = sys_table;
 
     EFIGUID loaded_image_guid = EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -195,53 +450,15 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
         return status;
     }
 
-    EFIFileProtocol* file = nullptr;
-    status = root->Open(root, &file, DEFAULT_KERNEL_PATH, EFI_FILE_MODE_READ, 0);
-
-    if (EFI_ERROR(status)) {
-        println(u"Failed to open kernel file");
-        return status;
-    }
-
-    u8 buffer[sizeof(EFIFileInfo) + sizeof(DEFAULT_KERNEL_PATH)];
-    EFIGUID information_type = EFI_FILE_INFO_ID;
-
-    u64 buffer_size = sizeof(buffer);
-    status = file->GetInfo(file, &information_type, &buffer_size, &buffer);
-
-    if (EFI_ERROR(status)) {
-        println(u"Failed to get kernel file information");
-        return status;
-    }
-
-    EFIFileInfo* file_info = reinterpret_cast<EFIFileInfo*>(buffer);
-
-    size_t unaligned_size = file_info->file_size;
-    size_t size = std::align_up(unaligned_size, PAGE_SIZE);
-
-    size_t pages = size / PAGE_SIZE;
-
-    uintptr_t address = 0;
-    status = sys_table->boot_services->AllocatePages(AllocateAnyPages, EfiLoaderData, pages, &address);
-
-    if (EFI_ERROR(status)) {
-        println(u"Failed to allocate memory for kernel file");
-        return status;
-    }
-
-    status = file->Read(file, &unaligned_size, reinterpret_cast<void*>(address));
-    if (EFI_ERROR(status)) {
-        println(u"Failed to read kernel file");
-        sys_table->boot_services->FreePages(address, pages);
-
-        return status;
-    }
+    read_cmdline_file(root);
+    auto [address, pages] = read_kernel_image(root);
 
     u8* kernel_image = reinterpret_cast<u8*>(address);
 
     Elf64_Ehdr* header = reinterpret_cast<Elf64_Ehdr*>(kernel_image);
-    Elf64_Phdr kernel_program_headers[16];
+    std::Array<Elf64_Phdr, 16> kernel_program_headers;
 
+    std::memset(kernel_program_headers.data(), 0, kernel_program_headers.size() * sizeof(Elf64_Phdr));
     if (header->e_phnum > 16) {
         println(u"Kernel has too many program headers");
         sys_table->boot_services->FreePages(address, pages);
@@ -249,12 +466,16 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
         return EFI_LOAD_ERROR;
     }
 
-    uintptr_t memory = 0;
+    std::memcpy(kernel_program_headers.data(), kernel_image + header->e_phoff, header->e_phnum * sizeof(Elf64_Phdr));
+
+    u8* tables = nullptr;
     // Allocate 9 pages for the kernel.
     //   1 page for the PML4T.
     //   1 page for the identity-mapped PDPT and the accompanying 4 PDs (Identity mapping the first 4GB of memory).
     //   1 page for the kernel PDPT and the accompanying 2 PDs (The kernel occupies the upper 2GB of virtual memory).
-    status = sys_table->boot_services->AllocatePages(AllocateAnyPages, EfiLoaderData, 1 + 1 + 4 + 1 + 2, &memory);
+    status = sys_table->boot_services->AllocatePages(
+        AllocateAnyPages, EfiLoaderData, 1 + 1 + 4 + 1 + 2, reinterpret_cast<uintptr_t*>(&tables)
+    );
 
     if (EFI_ERROR(status)) {
         println(u"Failed to allocate memory for kernel page tables");
@@ -263,34 +484,11 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
         return status;
     }
 
-    u64* pml4t = reinterpret_cast<u64*>(memory);
-    std::memset(pml4t, 0, PAGE_SIZE * 9);
-
-    u64* pdpt = GET_PAGE(memory, 1);
-    u64* pd[4] = { GET_PAGE(memory, 2), GET_PAGE(memory, 3), GET_PAGE(memory, 4), GET_PAGE(memory, 5) };
-
-    pml4t[0] = reinterpret_cast<u64>(pdpt) | 0x3;
-    for (size_t i = 0; i < 4; i++) {
-        pdpt[i] = reinterpret_cast<u64>(pd[i]) | 0x3;
-    }
-
-    for (size_t i = 0; i < 4; i++) {
-        for (size_t j = 0; j < 512; j++) {
-            pd[i][j] = (i * GiB + j * (2 * MiB)) | 0x83;
-        }
-    }
-
-    u64* kernel_pdpt = GET_PAGE(memory, 6);
-    u64* kernel_pd[2] = { GET_PAGE(memory, 7), GET_PAGE(memory, 8) };
-
-    std::memcpy(kernel_program_headers, kernel_image + header->e_phoff, header->e_phnum * sizeof(Elf64_Phdr));
+    std::memset(tables, 0, PAGE_SIZE * 9);
 
     VirtualAddress kernel_virtual_base { 0xffffffff80000000 };
     VirtualAddress kernel_virtual_end = kernel_virtual_base;
     VirtualAddress hhdm { 0xffff800000000000 };
-
-    u32 pml4e = (hhdm >> 39) & 0x1ff;
-    pml4t[pml4e] = reinterpret_cast<u64>(pdpt) | 0x3;
 
     for (size_t i = 0; i < header->e_phnum; i++) {
         auto& ph = kernel_program_headers[i];
@@ -309,105 +507,36 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
     size_t kernel_size = kernel_virtual_end - kernel_virtual_base;
     size_t kernel_pages = kernel_size / PAGE_SIZE;
 
-    pml4e = ((kernel_virtual_base >> 39) & 0x1ff);
-    pml4t[pml4e] = reinterpret_cast<u64>(kernel_pdpt) | 0x3;
-
-    for (size_t i = 0; i < 2; i++) {
-        u32 pdpte = ((kernel_virtual_base + i * GiB) >> 30) & 0x1ff;
-        kernel_pdpt[pdpte] = reinterpret_cast<u64>(kernel_pd[i]) | 0x3;
-    }
+    prepare_kernel_page_tables(tables, hhdm, kernel_virtual_base);
 
     status = parse_memory_map();
     if (EFI_ERROR(status)) {
-        sys_table->boot_services->FreePages(memory, 9);
+        println(u"Failed to parse UEFI memory map");
+
+        sys_table->boot_services->FreePages(reinterpret_cast<FlatPtr>(tables), 9);
         sys_table->boot_services->FreePages(address, pages);
 
         return status;
     }
 
-    // We can't use AllocatePages to allocate memory directly since that only gives us 4Kb aligned pages while we need
-    // 2Mb aligned pages.
-    PhysicalAddress kernel_physical_base;
-    for (size_t i = 0; i < s_efi_mmap.count; i++) {
-        auto* descriptor = get_memory_descriptor(i);
-        if (descriptor->type != EfiConventionalMemory && descriptor->type != EfiLoaderData) {
-            continue;
-        }
-
-        if (descriptor->number_of_pages < kernel_pages) {
-            continue;
-        }
-
-        if (descriptor->physical_start % (2 * MiB)) {
-            size_t aligned = std::align_up(descriptor->physical_start, 2 * MiB);
-            size_t offset = aligned - descriptor->physical_start;
-
-            if (descriptor->number_of_pages < (kernel_pages + offset / PAGE_SIZE)) {
-                continue;
-            }
-
-            kernel_physical_base = PhysicalAddress { aligned };
-            EFIStatus status = sys_table->boot_services->AllocatePages(
-                AllocateAddress,
-                EfiLoaderData,
-                kernel_pages,
-                reinterpret_cast<FlatPtr*>(&kernel_physical_base)
-            );
-
-            if (EFI_ERROR(status)) {
-                continue;
-            }
-
-            break;
-        }
-
-        kernel_physical_base = PhysicalAddress { descriptor->physical_start };
-        EFIStatus status = sys_table->boot_services->AllocatePages(
-            AllocateAddress,
-            EfiLoaderData,
-            kernel_pages,
-            reinterpret_cast<FlatPtr*>(&kernel_physical_base)
-        );
-
-        if (EFI_ERROR(status)) {
-            continue;
-        }
-
-        break;
-    }
-
+    PhysicalAddress kernel_physical_base = find_kernel_physical_base(kernel_pages);
     if (!kernel_physical_base) {
         println(u"Failed to find a suitable physical address for the kernel");
-        sys_table->boot_services->FreePages(memory, 9);
+
+        sys_table->boot_services->FreePages(reinterpret_cast<FlatPtr>(tables), 9);
         sys_table->boot_services->FreePages(address, pages);
 
         return EFI_LOAD_ERROR;
     }
 
-    parse_memory_map();
-    for (VirtualAddress address = kernel_virtual_base; address < kernel_virtual_end; address = address.offset(2 * MiB)) {
-        PhysicalAddress pa = kernel_physical_base.offset(address - kernel_virtual_base);
+    u64* pml4t = get_page_table(tables, 0);
+    u64* kernel_pd[2] = { get_page_table(tables, 7), get_page_table(tables, 8) };
 
-        u32 pdpt = (address >> 30) & 0x1ff;
-        u32 pdt = (address >> 21) & 0x1ff;
-
-        kernel_pd[pdpt - 0x1fe][pdt] = pa.value() | 0x83;
-    }
-
-    PhysicalAddress kernel_image_address { kernel_image };
-    for (auto& ph : kernel_program_headers) {
-        if (ph.p_type != PT_LOAD) {
-            continue;
-        }
-
-        PhysicalAddress dst = kernel_physical_base.offset(ph.p_vaddr - kernel_virtual_base);
-        PhysicalAddress src = kernel_image_address.offset(ph.p_offset);
-
-        size_t size = ph.p_filesz;
-
-        std::memcpy(dst.to_ptr(), src.to_ptr(), size);
-        std::memset(reinterpret_cast<void*>(dst + size), 0, ph.p_memsz - size);
-    }
+    map_kernel_image(
+        kernel_image, kernel_program_headers,
+        kernel_physical_base, kernel_virtual_base, kernel_virtual_end,
+        kernel_pd
+    );
 
     asm volatile("mov %0, %%cr3" :: "r"(pml4t));
 
@@ -419,55 +548,17 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
     boot_info.kernel_size = kernel_size;
     boot_info.kernel_heap_base = kernel_virtual_base + 1 * GiB;
     boot_info.hhdm = hhdm;
-
-    std::memset(&s_mmap, 0, sizeof(::MemoryMap));
-    for (size_t i = 0; i < s_efi_mmap.count; i++) {
-
-        auto* descriptor = get_memory_descriptor(i);
-        if (!descriptor->number_of_pages || !descriptor->physical_start) {
-            continue;
-        }
-
-        PhysicalAddress base { descriptor->physical_start };
-        size_t length = descriptor->number_of_pages * PAGE_SIZE;
-
-        kernel::MemoryType type = efi_to_kernel_memory_type(descriptor->type);
-        while (true) {
-            auto* descriptor = get_memory_descriptor(i + 1);
-            if (!descriptor) {
-                break;
-            }
-
-            if (efi_to_kernel_memory_type(descriptor->type) == type) {
-                length += descriptor->number_of_pages * PAGE_SIZE;
-                i++;
-
-                continue;
-            }
-
-            break;
-        }
-
-        s_mmap.entries[s_mmap.count++] = { base, length, type };
-    }
-
-    boot_info.mmap.entries = s_mmap.entries;
-    boot_info.mmap.count = s_mmap.count;
-
+    boot_info.cmdline = s_cmdline + hhdm;
     boot_info.pml4t = pml4t;
 
-    for (size_t i = 0; i < sys_table->number_of_table_entries; i++) {
-        auto& config = sys_table->configuration_table[i];
-        if (is_guid_equal(config.vendor_guid, EFI_ACPI_TABLE_GUID)) {
-            boot_info.rsdp = config.vendor_table;
-            break;
-        }
-    }
+    create_kernel_mmap_table(boot_info);
+    find_relevant_configuration_tables(boot_info);
+    get_uefi_framebuffer(image_handle, boot_info);
 
-    get_uefi_framebuffer(image_handle, &boot_info.framebuffer);
-
-    if (EFI_ERROR(sys_table->boot_services->ExitBootServices(image_handle, s_efi_mmap.key))) {
+    status = sys_table->boot_services->ExitBootServices(image_handle, s_efi_mmap.key);
+    if (EFI_ERROR(status)) {
         println(u"Failed to exit boot services");
+        return status;
     }
 
     _call_kernel_main(
@@ -477,4 +568,6 @@ extern EFIStatus efi_main(EFIHandle image_handle, EFISystemTable* sys_table) {
     );
 
     return EFI_SUCCESS;
+}
+
 }

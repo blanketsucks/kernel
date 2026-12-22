@@ -26,7 +26,7 @@ asm(
     ".section .text\n"
 );
 
-extern EFIStatus efi_main(EFIHandle, EFISystemTable*);
+extern "C" EFIStatus efi_main(EFIHandle, EFISystemTable*);
 
 extern "C" EFIStatus _relocate(uintptr_t ldbase, Elf64_Dyn* dyn, EFISystemTable* sys_table, EFIHandle image_handle) {
     u64 relsz = 0;
@@ -66,6 +66,6 @@ extern "C" EFIStatus _relocate(uintptr_t ldbase, Elf64_Dyn* dyn, EFISystemTable*
             relsz -= relent;
         }
     }
-    
+
     return efi_main(image_handle, sys_table);
 }
