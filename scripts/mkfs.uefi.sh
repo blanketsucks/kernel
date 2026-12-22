@@ -38,6 +38,7 @@ mkdir -p esp/EFI/BOOT
 
 cp ../build/kernel/efi/loader.efi esp/EFI/BOOT/BOOTX64.EFI
 cp ../build/kernel/kernel.bin esp/kernel
+cp ./uefi-cmdline esp/cmdline
 
 ./mkfs.root.sh
 
